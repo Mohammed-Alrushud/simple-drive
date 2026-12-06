@@ -1,0 +1,8 @@
+# Keep LF line endings everywhere, so scripts run inside the Linux containers
+# even when the repo is cloned on Windows.
+* text=auto eol=lf
+
+# Encrypted and binary files must never be changed.
+config/credentials/*.yml.enc diff=rails_credentials
+config/credentials.yml.enc diff=rails_credentials
+*.png binary
