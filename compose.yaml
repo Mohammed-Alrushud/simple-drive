@@ -1,0 +1,113 @@
+# Local stack: the API, PostgreSQL, RustFS (an S3-compatible server) and an FTP server.
+#
+#   docker compose up --build              # API on http://localhost:3000
+#   docker compose run --rm test           # full test suite, all backends
+#
+# Choose the backend with STORAGE_BACKEND (local | database | s3 | ftp), e.g.
+#   $env:STORAGE_BACKEND="s3"; docker compose up --build      (PowerShell)
+#   STORAGE_BACKEND=s3 docker compose up --build               (bash)
+
+x-app-env: &app-env
+  DATABASE_HOST: db
+  DATABASE_USERNAME: postgres
+  DATABASE_PASSWORD: postgres
+  LOCAL_STORAGE_PATH: /data/blobs
+  S3_ENDPOINT: http://s3:9000
+  S3_BUCKET: simple-drive
+  S3_REGION: us-east-1
+  S3_ACCESS_KEY_ID: drive-access-key
+  S3_SECRET_ACCESS_KEY: drive-secret-key
+  S3_FORCE_PATH_STYLE: "true"
+  FTP_HOST: ftp
+  FTP_PORT: "21"
+  FTP_USER: drive
+  FTP_PASSWORD: drive
+  FTP_ROOT: /blobs
+
+services:
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      <<: *app-env
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
+      API_TOKEN: ${API_TOKEN:-dev-token-change-me}
+    command: bash -c "bin/rails db:prepare db:seed s3:create_bucket && bin/rails server -b 0.0.0.0 -p 3000"
+    volumes:
+      - blob_data:/data/blobs
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+      ftp:
+        condition: service_healthy
+
+  test:
+    build: .
+    profiles: ["test"]
+    command: bash -c "bin/rails db:prepare s3:create_bucket && bundle exec rspec"
+    environment:
+      <<: *app-env
+      RAILS_ENV: test
+      S3_INTEGRATION: "1"
+      FTP_INTEGRATION: "1"
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+      ftp:
+        condition: service_healthy
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 20
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  # RustFS: an open-source, S3-compatible object store. It checks SigV4
+  # signatures, so passing tests prove the hand-written signer works.
+  s3:
+    image: rustfs/rustfs:latest
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      RUSTFS_ACCESS_KEY: drive-access-key
+      RUSTFS_SECRET_KEY: drive-secret-key
+      RUSTFS_CONSOLE_ENABLE: "true"
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:9000/health"]
+      interval: 2s
+      retries: 30
+    volumes:
+      - s3_data:/data
+
+  # A small FTP server (pyftpdlib) with one user who can write to /srv/ftp.
+  ftp:
+    image: python:3.13-slim
+    command: >
+      sh -c "pip install --quiet pyftpdlib==2.0.1 &&
+             mkdir -p /srv/ftp &&
+             python -m pyftpdlib -p 21 -u drive -P drive -d /srv/ftp -w"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 21), 2)"]
+      interval: 2s
+      retries: 60
+    volumes:
+      - ftp_data:/srv/ftp
+
+volumes:
+  pg_data:
+  s3_data:
+  blob_data:
+  ftp_data:
