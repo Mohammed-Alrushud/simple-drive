@@ -1,0 +1,179 @@
+# Simple Drive
+
+A small object storage API built with Ruby on Rails. Clients store and retrieve
+blobs by id through one API. The bytes can live in any of four backends:
+
+| Backend    | `STORAGE_BACKEND` | How it talks to storage                                      |
+|------------|-------------------|--------------------------------------------------------------|
+| S3         | `s3`              | `Net::HTTP` plus a hand-written AWS Signature V4 signer. No S3 library. |
+| Database   | `database`        | A `blob_contents` table, separate from the metadata table    |
+| Local disk | `local`           | Files under a configured folder                              |
+| FTP        | `ftp`             | `net-ftp`                                                    |
+
+## Quick start
+
+The only requirement is Docker. One command starts the API with PostgreSQL,
+[RustFS](https://github.com/rustfs/rustfs) (an open-source S3-compatible
+server) and an FTP server:
+
+```bash
+docker compose up --build
+```
+
+The API listens on `http://localhost:3000`. The local token is
+`dev-token-change-me` (set `API_TOKEN` to choose another).
+
+```bash
+# Store a blob
+curl -X POST http://localhost:3000/v1/blobs \
+  -H "Authorization: Bearer dev-token-change-me" \
+  -H "Content-Type: application/json" \
+  -d '{"id": "any_valid_string_or_identifier", "data": "SGVsbG8gU2ltcGxlIFN0b3JhZ2UgV29ybGQh"}'
+
+# Retrieve it
+curl http://localhost:3000/v1/blobs/any_valid_string_or_identifier \
+  -H "Authorization: Bearer dev-token-change-me"
+```
+
+```json
+{
+  "id": "any_valid_string_or_identifier",
+  "data": "SGVsbG8gU2ltcGxlIFN0b3JhZ2UgV29ybGQh",
+  "size": "27",
+  "created_at": "2026-12-06T21:37:55Z"
+}
+```
+
+To use another backend, set `STORAGE_BACKEND` before starting:
+
+```bash
+STORAGE_BACKEND=s3 docker compose up --build
+```
+
+The RustFS console is at http://localhost:9001 (`drive-access-key` /
+`drive-secret-key`), where you can see the stored objects. On startup the app
+creates the bucket itself with a signed `CreateBucket` request
+(`bin/rails s3:create_bucket`).
+
+## Running the tests
+
+```bash
+docker compose run --rm test
+```
+
+This runs the whole RSpec suite. That includes the S3 and FTP adapters against
+real S3 (RustFS) and FTP servers, not only mocks. RustFS rejects requests
+whose signature is wrong, so these tests also prove the signer works. The same command runs on GitHub
+Actions for every push.
+
+## API
+
+All requests need `Authorization: Bearer <token>`.
+
+### `POST /v1/blobs`
+
+```json
+{ "id": "any_valid_string_or_identifier", "data": "<Base64>" }
+```
+
+| Status | When |
+|--------|------|
+| 201    | Stored. The body has `id`, `size` and `created_at`. |
+| 401    | Missing or invalid token |
+| 409    | A blob with this `id` already exists |
+| 422    | `id` missing or not a string, `data` missing, or `data` is not valid Base64 |
+| 502    | The storage backend failed. Nothing is saved. |
+
+`data` must be standard Base64 (RFC 4648, with padding). Anything else is
+rejected, as the spec asks.
+
+### `GET /v1/blobs/<id>`
+
+Returns `id`, `data` (Base64), `size` (bytes) and `created_at` (UTC, ISO 8601),
+in the shape shown in the spec. `size` is a string, as in the spec's example.
+Ids may contain slashes (`/v1/blobs/folder/file.txt`). Characters that are not
+safe in a URL must be percent-encoded.
+
+| Status | When |
+|--------|------|
+| 200    | Found |
+| 401    | Missing or invalid token |
+| 404    | No blob with this `id` |
+| 500    | Metadata exists but the data is missing or fails its checksum |
+| 502    | The storage backend failed |
+
+## Configuration
+
+All settings are environment variables.
+
+| Variable | Used by | Meaning |
+|----------|---------|---------|
+| `STORAGE_BACKEND` | all | `local` (default), `database`, `s3` or `ftp`: where new blobs go |
+| `LOCAL_STORAGE_PATH` | local | Folder to store files in, e.g. `/home/john/server_storage` |
+| `S3_ENDPOINT` | s3 | e.g. `http://s3:9000`. Defaults to AWS for `S3_REGION`. |
+| `S3_BUCKET` | s3 | Bucket name. `bin/rails s3:create_bucket` creates it. |
+| `S3_REGION` | s3 | Defaults to `us-east-1` |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | s3 | Credentials |
+| `S3_FORCE_PATH_STYLE` | s3 | `true` for `endpoint/bucket/key` (RustFS, MinIO). Default `false`: `bucket.endpoint/key` (AWS) |
+| `FTP_HOST`, `FTP_PORT`, `FTP_USER`, `FTP_PASSWORD` | ftp | Server and login (port defaults to 21) |
+| `FTP_ROOT` | ftp | Folder on the server to store blobs in (default `/`) |
+| `FTP_PASSIVE` | ftp | Passive mode, default `true` |
+| `DATABASE_HOST`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` | app | PostgreSQL connection (or `DATABASE_URL`) |
+| `API_TOKEN` | setup | If set, `db:seed` makes this token valid (handy for local use) |
+
+### Tokens
+
+Tokens are random strings with an `sd_` prefix. Only their SHA-256 digest is
+stored, so a copy of the database contains no usable tokens. Create one with:
+
+```bash
+docker compose exec app bin/rails "api_tokens:create[my-client]"
+```
+
+The token is printed once.
+
+## Design
+
+```
+HTTP ──> V1::BlobsController ──> BlobStore ──> Storage::Adapter
+          (auth, params,         (Base64,        ├── LocalAdapter
+           JSON shape)            metadata,      ├── DatabaseAdapter
+                                  checksums)     ├── S3Adapter ──> S3Signer (SigV4)
+                                                 └── FtpAdapter
+```
+
+- **One interface, many backends.** Every backend subclasses `Storage::Adapter`
+  and implements `write(key, data)`, `read(key)` and `delete(key)`.
+  `Storage.for(name)` builds one from its environment settings. To add a
+  backend, write a subclass and register it in `Storage::ADAPTERS`. Nothing
+  else changes.
+- **Metadata vs data.** The `blobs` table holds only metadata: id, size,
+  SHA-256 checksum, the backend used, and timestamps. The bytes live in the
+  backend. The database backend uses its own `blob_contents` table.
+- **Backends never see client ids.** An id can be anything (`../../etc/passwd`,
+  a 1 KB string, emoji), so each blob is stored under `SHA-256(id)`. That key is
+  fixed-length and safe in file names and URLs. It is also what the unique index
+  is on, because Postgres can't index arbitrarily long strings.
+- **Each blob remembers its backend.** If an admin changes `STORAGE_BACKEND`,
+  older blobs are still read from the backend they were written to.
+- **Writes are all-or-nothing.** The metadata row and the backend write happen
+  in one database transaction. If the backend fails, the row is rolled back, so
+  there is never metadata pointing at missing data.
+- **Reads are verified.** Data is checked against the stored SHA-256 before it
+  is returned, so silent corruption becomes an error instead of bad bytes.
+- **The S3 signer is checked against AWS's own examples.**
+  `spec/services/storage/s3_signer_spec.rb` reproduces the signatures from the
+  AWS Signature V4 documentation.
+
+### Trade-offs and next steps
+
+- Blobs are sent as Base64 JSON and held in memory, as the spec defines. Large
+  files would need streaming uploads (e.g. S3 multipart).
+- The S3 call happens inside a database transaction. If the transaction itself
+  failed to commit after a successful upload, an orphan object would remain.
+  A periodic cleanup job could remove such objects.
+- The database backend uses a table in the app's database. It could move to a
+  separate database with Rails' multiple-database support (`connects_to`)
+  without changing the adapter interface.
+- No delete or list endpoints, since the spec doesn't ask for them. Adapters
+  already support `delete`.
