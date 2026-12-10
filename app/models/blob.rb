@@ -9,6 +9,9 @@ class Blob < ApplicationRecord
   MAX_IDENTIFIER_LENGTH = 1024
 
   validates :identifier, presence: true, length: { maximum: MAX_IDENTIFIER_LENGTH }
+  # PostgreSQL text can't hold a NUL character, so reject it here as a 422
+  # instead of failing inside the database.
+  validates :identifier, format: { without: /\u0000/, message: "must not contain a NUL character" }
   validates :storage_key, presence: true, uniqueness: true
   validates :backend, :checksum, presence: true
   validates :size, numericality: { greater_than_or_equal_to: 0 }

@@ -20,8 +20,9 @@ server) and an FTP server:
 docker compose up --build
 ```
 
-The API listens on `http://localhost:3000`. The local token is
-`dev-token-change-me` (set `API_TOKEN` to choose another).
+The API listens on `http://localhost:3000`. For local use, the token
+`dev-token-change-me` is set up for you (set `API_TOKEN` to choose another).
+Real tokens are generated, see [Tokens](#tokens).
 
 ```bash
 # Store a blob
@@ -51,9 +52,9 @@ STORAGE_BACKEND=s3 docker compose up --build
 ```
 
 The RustFS console is at http://localhost:9001 (`drive-access-key` /
-`drive-secret-key`), where you can see the stored objects. On startup the app
-creates the bucket itself with a signed `CreateBucket` request
-(`bin/rails s3:create_bucket`).
+`drive-secret-key`), where you can see the stored objects. On startup the stack
+runs `bin/rails s3:create_bucket`, which creates the bucket with a signed
+`CreateBucket` request.
 
 ## Running the tests
 
@@ -81,7 +82,7 @@ All requests need `Authorization: Bearer <token>`.
 | 201    | Stored. The body has `id`, `size` and `created_at`. |
 | 401    | Missing or invalid token |
 | 409    | A blob with this `id` already exists |
-| 422    | `id` missing or not a string, `data` missing, or `data` is not valid Base64 |
+| 422    | `id` missing, not a string, longer than 1024 characters or containing a NUL character; `data` missing or not valid Base64 |
 | 502    | The storage backend failed. Nothing is saved. |
 
 `data` must be standard Base64 (RFC 4648, with padding). Anything else is
@@ -92,7 +93,10 @@ rejected, as the spec asks.
 Returns `id`, `data` (Base64), `size` (bytes) and `created_at` (UTC, ISO 8601),
 in the shape shown in the spec. `size` is a string, as in the spec's example.
 Ids may contain slashes (`/v1/blobs/folder/file.txt`). Characters that are not
-safe in a URL must be percent-encoded.
+safe in a URL must be percent-encoded. URLs treat a leading slash, a trailing
+slash or `//` as path separators, so in ids like `/home/john/a.txt` or `dir/`
+send those slashes as `%2F` (`/v1/blobs/%2Fhome%2Fjohn%2Fa.txt`). Encoding the
+whole id always works.
 
 | Status | When |
 |--------|------|
@@ -109,7 +113,7 @@ All settings are environment variables.
 | Variable | Used by | Meaning |
 |----------|---------|---------|
 | `STORAGE_BACKEND` | all | `local` (default), `database`, `s3` or `ftp`: where new blobs go |
-| `LOCAL_STORAGE_PATH` | local | Folder to store files in, e.g. `/home/john/server_storage` |
+| `LOCAL_STORAGE_PATH` | local | Required. Folder to store files in, e.g. `/home/john/server_storage` |
 | `S3_ENDPOINT` | s3 | e.g. `http://s3:9000`. Defaults to AWS for `S3_REGION`. |
 | `S3_BUCKET` | s3 | Bucket name. `bin/rails s3:create_bucket` creates it. |
 | `S3_REGION` | s3 | Defaults to `us-east-1` |
@@ -153,7 +157,8 @@ HTTP ──> V1::BlobsController ──> BlobStore ──> Storage::Adapter
 - **Backends never see client ids.** An id can be anything (`../../etc/passwd`,
   a 1 KB string, emoji), so each blob is stored under `SHA-256(id)`. That key is
   fixed-length and safe in file names and URLs. It is also what the unique index
-  is on, because Postgres can't index arbitrarily long strings.
+  is on, because a Postgres index entry can't hold very long values (ids can be
+  up to 1024 characters).
 - **Each blob remembers its backend.** If an admin changes `STORAGE_BACKEND`,
   older blobs are still read from the backend they were written to.
 - **Writes are all-or-nothing.** The metadata row and the backend write happen

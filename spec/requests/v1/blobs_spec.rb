@@ -67,6 +67,12 @@ RSpec.describe "V1 Blobs API" do
       expect(response).to have_http_status(:unprocessable_content)
     end
 
+    it "rejects an id containing a NUL character" do
+      post_blob(id: "a\u0000b", data: data)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(json["error"]).to match(/NUL/)
+    end
+
     it "returns 409 when the id is taken" do
       post_blob(id: "dup", data: data)
       post_blob(id: "dup", data: data)
@@ -100,6 +106,15 @@ RSpec.describe "V1 Blobs API" do
       end
     end
 
+    it "finds ids with a leading, trailing or double slash when those slashes are sent as %2F" do
+      ["/home/john/a.txt", "dir/", "a//b"].each do |id|
+        post_blob(id: id, data: data)
+        get "/v1/blobs/#{ERB::Util.url_encode(id)}", headers: auth_headers
+        expect(response).to have_http_status(:ok)
+        expect(json["id"]).to eq(id)
+      end
+    end
+
     it "round-trips arbitrary binary data" do
       bytes = Random.new(42).bytes(5_000)
       post_blob(id: "bin", data: Base64.strict_encode64(bytes))
@@ -111,6 +126,23 @@ RSpec.describe "V1 Blobs API" do
     it "returns 404 for an unknown id" do
       get "/v1/blobs/missing", headers: auth_headers
       expect(response).to have_http_status(:not_found)
+    end
+
+    it "returns 500 when the metadata exists but the data is gone" do
+      post_blob(id: "lost", data: data)
+      FileUtils.rm_rf(Dir.glob(File.join(storage_dir, "*")))
+
+      get "/v1/blobs/lost", headers: auth_headers
+      expect(response).to have_http_status(:internal_server_error)
+      expect(json["error"]).to eq("Blob data is unavailable")
+    end
+
+    it "returns 502 when the backend fails" do
+      post_blob(id: "x", data: data)
+      allow_any_instance_of(Storage::LocalAdapter).to receive(:read).and_raise(Storage::Error, "boom")
+
+      get "/v1/blobs/x", headers: auth_headers
+      expect(response).to have_http_status(:bad_gateway)
     end
   end
 end
