@@ -21,6 +21,16 @@ RSpec.describe Storage::FtpAdapter do
       expect { adapter.read("abcd") }.to raise_error(Storage::NotFoundError)
     end
 
+    it "treats a 550 reply on delete as already gone" do
+      allow(ftp).to receive(:delete).and_raise(Net::FTPPermError, "550 No such file")
+      expect(adapter.delete("abcd")).to be_nil
+    end
+
+    it "raises on other permission errors on delete" do
+      allow(ftp).to receive(:delete).and_raise(Net::FTPPermError, "553 Permission denied")
+      expect { adapter.delete("abcd") }.to raise_error(Storage::Error, /FTP delete failed/)
+    end
+
     it "wraps connection errors" do
       allow(Net::FTP).to receive(:new).and_raise(Errno::ECONNREFUSED)
       expect { adapter.read("abcd") }.to raise_error(Storage::Error, /FTP failed/)

@@ -56,7 +56,8 @@ $env:STORAGE_BACKEND="s3"; docker compose up --build        # PowerShell
 ```
 
 An unknown name (e.g. `S3` instead of `s3`) stops the app at startup with an
-error that lists the valid names.
+error that lists the valid names. So does a missing setting that the chosen
+backend needs (e.g. `S3_BUCKET` for `s3`).
 
 The RustFS console is at http://localhost:9001 (`drive-access-key` /
 `drive-secret-key`), where you can see the stored objects. On startup the stack
@@ -73,6 +74,11 @@ This runs the whole RSpec suite. That includes the S3 and FTP adapters against
 real S3 (RustFS) and FTP servers, not only mocks. RustFS rejects requests
 whose signature is wrong, so these tests also prove the signer works. The same command runs on GitHub
 Actions for every push.
+
+The real-server tests run only when `S3_INTEGRATION` and `FTP_INTEGRATION` are
+set, which the `test` service does. If you run `bundle exec rspec` outside
+Docker, set both (plus the `S3_*` and `FTP_*` settings below) to include them;
+otherwise they are skipped and only the mocked tests run.
 
 ## API
 
@@ -113,7 +119,7 @@ whole id always works.
 | 200    | Found |
 | 401    | Missing or invalid token |
 | 404    | No blob with this `id` |
-| 500    | Metadata exists but the data is missing or fails its checksum |
+| 500    | Metadata exists but the data is missing or fails its checksum, or the settings for the backend that holds the blob are missing (e.g. `S3_BUCKET` removed after blobs were stored in S3) |
 | 502    | The storage backend failed or didn't answer in time |
 
 Any other path or method returns `404 {"error": "Not found"}`, also only with

@@ -48,8 +48,10 @@ module Storage
 
     def delete(key)
       connect { |ftp| ftp.delete("#{dir_for(key)}/#{key}") }
-    rescue Net::FTPPermError
-      nil # already gone
+    rescue Net::FTPPermError => e
+      return nil if e.message.start_with?("550") # already gone
+
+      raise Storage::Error, "FTP delete failed: #{e.message.strip}"
     end
 
     private
