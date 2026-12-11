@@ -34,6 +34,13 @@ port ENV.fetch("PORT", 3000)
 # Allow puma to be restarted by `bin/rails restart` command.
 plugin :tmp_restart
 
+# Requests Puma itself rejects (e.g. a path over 8 KB) get a short JSON error
+# instead of Puma's development-mode stack trace.
+lowlevel_error_handler do |_error, _env, status|
+  message = { 400 => "Bad request", 501 => "Not implemented" }.fetch(status.to_i, "Internal server error")
+  [status, { "content-type" => "application/json" }, [%({"error":"#{message}"})]]
+end
+
 # Specify the PID file. Defaults to tmp/pids/server.pid in development.
 # In other environments, only set the PID file if requested.
 pidfile ENV["PIDFILE"] if ENV["PIDFILE"]

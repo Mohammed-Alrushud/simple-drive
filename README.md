@@ -21,8 +21,11 @@ docker compose up --build
 ```
 
 The API listens on `http://localhost:3000`. For local use, the token
-`dev-token-change-me` is set up for you (set `API_TOKEN` to choose another).
-Real tokens are generated, see [Tokens](#tokens).
+`dev-token-change-me` is set up for you. Setting `API_TOKEN` adds another
+token; existing ones keep working until the database volume is removed
+(`docker compose down -v`). Real tokens are generated, see [Tokens](#tokens).
+
+In a second terminal:
 
 ```bash
 # Store a blob
@@ -48,8 +51,12 @@ curl http://localhost:3000/v1/blobs/any_valid_string_or_identifier \
 To use another backend, set `STORAGE_BACKEND` before starting:
 
 ```bash
-STORAGE_BACKEND=s3 docker compose up --build
+STORAGE_BACKEND=s3 docker compose up --build                # bash
+$env:STORAGE_BACKEND="s3"; docker compose up --build        # PowerShell
 ```
+
+An unknown name (e.g. `S3` instead of `s3`) stops the app at startup with an
+error that lists the valid names.
 
 The RustFS console is at http://localhost:9001 (`drive-access-key` /
 `drive-secret-key`), where you can see the stored objects. On startup the stack
@@ -80,13 +87,16 @@ All requests need `Authorization: Bearer <token>`.
 | Status | When |
 |--------|------|
 | 201    | Stored. The body has `id`, `size` and `created_at`. |
+| 400    | The body is not valid JSON |
 | 401    | Missing or invalid token |
 | 409    | A blob with this `id` already exists |
 | 422    | `id` missing, not a string, longer than 1024 characters or containing a NUL character; `data` missing or not valid Base64 |
-| 502    | The storage backend failed. Nothing is saved. |
+| 500    | Storage settings are missing or wrong. Nothing is saved. |
+| 502    | The storage backend failed or didn't answer in time. Nothing is saved. |
 
-`data` must be standard Base64 (RFC 4648, with padding). Anything else is
-rejected, as the spec asks.
+Send the body as JSON with `Content-Type: application/json`. `data` must be
+standard Base64 (RFC 4648, with padding). Anything else is rejected, as the
+spec asks.
 
 ### `GET /v1/blobs/<id>`
 
@@ -104,7 +114,10 @@ whole id always works.
 | 401    | Missing or invalid token |
 | 404    | No blob with this `id` |
 | 500    | Metadata exists but the data is missing or fails its checksum |
-| 502    | The storage backend failed |
+| 502    | The storage backend failed or didn't answer in time |
+
+Any other path or method returns `404 {"error": "Not found"}`, also only with
+a valid token. Errors never include stack traces.
 
 ## Configuration
 
@@ -122,8 +135,8 @@ All settings are environment variables.
 | `FTP_HOST`, `FTP_PORT`, `FTP_USER`, `FTP_PASSWORD` | ftp | Server and login (port defaults to 21) |
 | `FTP_ROOT` | ftp | Folder on the server to store blobs in (default `/`) |
 | `FTP_PASSIVE` | ftp | Passive mode, default `true` |
-| `DATABASE_HOST`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` | app | PostgreSQL connection (or `DATABASE_URL`) |
-| `API_TOKEN` | setup | If set, `db:seed` makes this token valid (handy for local use) |
+| `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` | app | PostgreSQL connection (or `DATABASE_URL`) |
+| `API_TOKEN` | setup | If set, `db:seed` adds this token (handy for local use). It doesn't remove older tokens. |
 
 ### Tokens
 
@@ -174,9 +187,11 @@ HTTP ──> V1::BlobsController ──> BlobStore ──> Storage::Adapter
 
 - Blobs are sent as Base64 JSON and held in memory, as the spec defines. Large
   files would need streaming uploads (e.g. S3 multipart).
-- The S3 call happens inside a database transaction. If the transaction itself
-  failed to commit after a successful upload, an orphan object would remain.
-  A periodic cleanup job could remove such objects.
+- The backend write happens inside a database transaction. If the transaction
+  itself failed to commit after a successful write, an orphan file or object
+  would remain in the backend. A periodic cleanup job could remove those.
+- S3 and FTP calls give up after a few seconds (5 s to connect, 10 s to
+  read), so a stuck storage server can't tie up the API's few threads for long.
 - The database backend uses a table in the app's database. It could move to a
   separate database with Rails' multiple-database support (`connects_to`)
   without changing the adapter interface.

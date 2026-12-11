@@ -51,6 +51,7 @@ services:
     environment:
       <<: *app-env
       RAILS_ENV: test
+      CI: ${CI:-} # GitHub Actions sets CI=true, which turns on eager loading in tests
       S3_INTEGRATION: "1"
       FTP_INTEGRATION: "1"
     volumes:

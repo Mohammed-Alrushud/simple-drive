@@ -3,7 +3,10 @@ module V1
     # POST /v1/blobs  { "id": "...", "data": "<base64>" }
     def create
       id = params[:id]
-      return render_error("id is required and must be a string", :unprocessable_content) unless id.is_a?(String) && id.present?
+      unless id.is_a?(String) && id.present?
+        hint = request.media_type == "application/json" ? "" : " (send a JSON body with Content-Type: application/json)"
+        return render_error("id is required and must be a string#{hint}", :unprocessable_content)
+      end
       return render_error("data is required", :unprocessable_content) if params[:data].nil?
 
       result = blob_store.save(identifier: id, base64_data: params[:data])

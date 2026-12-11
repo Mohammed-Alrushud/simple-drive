@@ -40,5 +40,14 @@ module SimpleDrive
     # Middleware like session, flash, cookies can be added back manually.
     # Skip views, helpers and assets when generating a new resource.
     config.api_only = true
+
+    # Errors not handled by a controller (e.g. a bug) are answered with the same
+    # JSON shape as every other error, never with a stack trace.
+    config.exceptions_app = lambda do |env|
+      status = env["PATH_INFO"].to_s.delete_prefix("/").to_i
+      status = 500 unless status.between?(400, 599)
+      message = Rack::Utils::HTTP_STATUS_CODES.fetch(status, "Error")
+      [status, { "content-type" => "application/json" }, [{ error: message }.to_json]]
+    end
   end
 end

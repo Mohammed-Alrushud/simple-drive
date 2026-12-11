@@ -6,6 +6,20 @@ class ApplicationController < ActionController::API
     render_error("Storage backend error", :bad_gateway)
   end
 
+  # A missing or wrong setting is our fault, not the storage service's.
+  rescue_from Storage::ConfigurationError do |e|
+    Rails.logger.error("[storage] #{e.class}: #{e.message}")
+    render_error("Storage is not configured correctly", :internal_server_error)
+  end
+
+  rescue_from ActionDispatch::Http::Parameters::ParseError do
+    render_error("Request body is not valid JSON", :bad_request)
+  end
+
+  rescue_from ActionController::BadRequest do
+    render_error("Bad request", :bad_request)
+  end
+
   private
 
   attr_reader :current_api_token

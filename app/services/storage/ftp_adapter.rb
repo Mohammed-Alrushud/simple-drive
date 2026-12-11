@@ -56,10 +56,10 @@ module Storage
 
     def connect
       ftp = Net::FTP.new(@host, port: @port, username: @username, password: @password,
-                                passive: @passive, open_timeout: 5, read_timeout: 30)
+                                passive: @passive, open_timeout: 5, read_timeout: 10)
       ftp.binary = true
       yield ftp
-    rescue Net::FTPError, SocketError, SystemCallError, Net::OpenTimeout, Net::ReadTimeout => e
+    rescue Net::FTPError, SocketError, SystemCallError, IOError, Timeout::Error => e
       raise e if e.is_a?(Net::FTPPermError) # let callers map "550 not found"
 
       raise Storage::Error, "FTP failed: #{e.message.strip}"

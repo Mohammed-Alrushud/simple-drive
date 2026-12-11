@@ -23,6 +23,14 @@ RSpec.describe BlobStore do
       expect { store.save(identifier: "dup", base64_data: encoded) }.to raise_error(BlobStore::AlreadyExists)
     end
 
+    it "reports a duplicate when another request saves the same id first" do
+      store.save(identifier: "race", base64_data: encoded)
+      # Simulate losing the race: the existence check ran before the other save committed.
+      allow(Blob).to receive(:find_by_identifier).and_return(nil)
+
+      expect { store.save(identifier: "race", base64_data: encoded) }.to raise_error(BlobStore::AlreadyExists)
+    end
+
     it "leaves no metadata behind when the backend fails" do
       allow(storage).to receive(:write).and_raise(Storage::Error, "disk full")
       expect { store.save(identifier: "x", base64_data: encoded) }.to raise_error(Storage::Error)

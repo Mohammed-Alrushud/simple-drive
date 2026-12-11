@@ -91,11 +91,15 @@ module Storage
       signed.each { |name, value| request[name] = value }
       request.body = body if body
 
-      Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https",
-                                          open_timeout: 5, read_timeout: 30) do |http|
+      # Short timeouts and no automatic retry: a stuck S3 server must not hold
+      # one of the few server threads for long. max_retries: 0 stops Net::HTTP
+      # from silently repeating a timed-out GET or PUT, which doubled the wait.
+      Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 5,
+                                          read_timeout: 10, write_timeout: 10, max_retries: 0) do |http|
         http.request(request)
       end
-    rescue SocketError, SystemCallError, Net::OpenTimeout, Net::ReadTimeout, OpenSSL::SSL::SSLError => e
+    rescue SocketError, SystemCallError, IOError, Timeout::Error, Net::HTTPBadResponse,
+           OpenSSL::SSL::SSLError => e
       raise Storage::Error, "S3 connection failed: #{e.message}"
     end
 

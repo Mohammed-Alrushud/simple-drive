@@ -36,6 +36,40 @@ RSpec.describe "V1 Blobs API" do
       get "/v1/blobs/a", headers: { "Authorization" => "Basic #{api_token}" }
       expect(response).to have_http_status(:unauthorized)
     end
+
+    it "checks the token before answering unknown paths" do
+      get "/rails/info/routes"
+      expect(response).to have_http_status(:unauthorized)
+
+      delete "/v1/blobs/a"
+      expect(response).to have_http_status(:unauthorized)
+    end
+  end
+
+  describe "unknown paths and bad requests" do
+    it "returns a JSON 404 for unknown paths and methods" do
+      ["/", "/up", "/v2/blobs/a"].each do |path|
+        get path, headers: auth_headers
+        expect(response).to have_http_status(:not_found)
+        expect(json).to eq("error" => "Not found")
+      end
+
+      delete "/v1/blobs/a", headers: auth_headers
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "returns a JSON 400 for a body that is not valid JSON" do
+      post "/v1/blobs", params: "{bad", headers: auth_headers
+      expect(response).to have_http_status(:bad_request)
+      expect(json).to eq("error" => "Request body is not valid JSON")
+    end
+
+    it "hints at the content type when the body was not sent as JSON" do
+      post "/v1/blobs", params: { id: "a", data: data }.to_json,
+                        headers: auth_headers.merge("Content-Type" => "text/plain")
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(json["error"]).to include("Content-Type: application/json")
+    end
   end
 
   describe "POST /v1/blobs" do
@@ -65,6 +99,22 @@ RSpec.describe "V1 Blobs API" do
     it "rejects an id that is not a string" do
       post_blob(id: 123, data: data)
       expect(response).to have_http_status(:unprocessable_content)
+    end
+
+    it "accepts ids up to 1024 characters" do
+      post_blob(id: "a" * 1024, data: data)
+      expect(response).to have_http_status(:created)
+
+      post_blob(id: "b" * 1025, data: data)
+      expect(response).to have_http_status(:unprocessable_content)
+    end
+
+    it "returns 500 without storing anything when STORAGE_BACKEND is not a known backend" do
+      ENV["STORAGE_BACKEND"] = "S3"
+      post_blob(id: "x", data: data)
+      expect(response).to have_http_status(:internal_server_error)
+      expect(json["error"]).to eq("Storage is not configured correctly")
+      expect(Blob.count).to eq(0)
     end
 
     it "rejects an id containing a NUL character" do
@@ -121,6 +171,15 @@ RSpec.describe "V1 Blobs API" do
       get "/v1/blobs/bin", headers: auth_headers
       expect(Base64.strict_decode64(json["data"])).to eq(bytes)
       expect(json["size"]).to eq("5000")
+    end
+
+    it "still reads existing blobs when STORAGE_BACKEND is wrong" do
+      post_blob(id: "kept", data: data)
+      ENV["STORAGE_BACKEND"] = "S3"
+
+      get "/v1/blobs/kept", headers: auth_headers
+      expect(response).to have_http_status(:ok)
+      expect(json["data"]).to eq(data)
     end
 
     it "returns 404 for an unknown id" do
